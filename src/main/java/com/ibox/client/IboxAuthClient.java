@@ -38,20 +38,17 @@ public class IboxAuthClient {
         request.put("code", code);
 
         HttpHeaders headers = new HttpHeaders();
-        headers.setContentType(MediaType.APPLICATION_JSON);
-        headers.setAccept(List.of(MediaType.APPLICATION_JSON));
-        headers.setAcceptLanguageAsLocales(List.of(java.util.Locale.SIMPLIFIED_CHINESE, java.util.Locale.CHINA));
-        headers.set(HttpHeaders.ACCEPT_LANGUAGE, "zh-CN,zh;q=0.9");
-        headers.set(HttpHeaders.CACHE_CONTROL, "no-cache");
-        headers.set(HttpHeaders.PRAGMA, "no-cache");
-        headers.set(HttpHeaders.CONNECTION, "keep-alive");
-        headers.set(HttpHeaders.ACCEPT_ENCODING, "gzip, deflate, br");
-        headers.set(HttpHeaders.USER_AGENT, "Mozilla/5.0 (Linux; Android 12; M2012K11AC Build/SKQ1.211006.001; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/120.0.0.0 Mobile Safari/537.36 iBox/1.0");
-        headers.set("Origin", "https://www.ibox.art");
-        headers.set("Referer", "https://www.ibox.art/");
-        headers.set("X-Requested-With", "com.ibox.app");
+        headers.set("user-agent", "Dart/3.11 (dart:io)");
+        headers.set("platform-type", "0");
+        headers.set("accept-encoding", "gzip");
+        headers.set("content-type", "application/json");
+        headers.set("msg-id", "b116e31e-22ce-56d7-8e01-22e8dc4f1a76_iOS");
+        headers.set("x-installation-id", "ins_52e61a22c345d140b08cd27826b75d07");
+        headers.set("accept", "application/json");
+        headers.set("app-version-number", "30013");
+        headers.set("host", "sail-api.ibox.art");
+        headers.set("app-version", "3.0.13");
         headers.set("device-id", " dev_2f2958"+ UUID.randomUUID());
-        headers.set("X-Request-Id", UUID.randomUUID().toString().replace("-", ""));
         try {
             String body = restTemplate.postForObject(
                     UrlConstant.LOGIN_VERIFY_URL,
