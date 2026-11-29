@@ -138,7 +138,7 @@ public class UrlConstant {
 
     /**
      * 查询接口
-     * POST https://sail-api.ibox.art/ibox-synthesis-service-go/synthetic/center/task/%s
+     * GET https://sail-api.ibox.art/ibox-synthesis-service-go/synthetic/center/task/%s
      */
     public static final String SYNTHETIC_QUERY_URL = SAIL_API_BASE_URL + "/ibox-synthesis-service-go/synthetic/center/task/%s";
 

@@ -22,6 +22,8 @@ public class SyntheticTaskRecordRes {
 
     private Long syntheticId;
 
+    private String serverTaskId;
+
     private String requestPayload;
 
     private String responsePayload;
