@@ -52,7 +52,7 @@ public class SpecificCollectionNewAlbumPurchaseTask {
     /**
      * 需要监听的合集 ID。值小于等于 0 时任务保持关闭。
      */
-    private long targetCollectionId = 19;
+    private long targetCollectionId = 31;
 
     /**
      * 调度线程只负责触发，实际市场请求放到独立单线程，避免阻塞项目里的其他定时任务。
@@ -80,7 +80,7 @@ public class SpecificCollectionNewAlbumPurchaseTask {
     /**
      * 每 100 毫秒触发一次。若上一轮仍在请求中，本轮直接跳过，保证不会并发重复扫描。
      */
-//    @Scheduled(fixedRate = 400L, initialDelay = 1_000L)
+//    @Scheduled(fixedRate = 300L, initialDelay = 1_000L)
     public void scheduleMonitor() {
         if (targetCollectionId <= 0) {
             if (missingCollectionIdLogged.compareAndSet(false, true)) {
