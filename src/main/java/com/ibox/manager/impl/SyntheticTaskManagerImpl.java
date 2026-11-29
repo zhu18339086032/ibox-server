@@ -79,6 +79,8 @@ public class SyntheticTaskManagerImpl implements SyntheticTaskManager {
     private static final long PREPARE_AHEAD_MILLIS = 30_000L;
     private static final long TASK_POLL_INTERVAL_MILLIS = 250L;
     private static final long TASK_POLL_TIMEOUT_MILLIS = 120_000L;
+    private static final int MAX_CONSECUTIVE_SUBMIT_FAILURES = 3;
+    private static final int MATERIAL_INSUFFICIENT_CODE = 500009;
 
     private final ConcurrentHashMap<Long, PreparedExecutionContext> preparedContextMap = new ConcurrentHashMap<>();
 
@@ -397,6 +399,8 @@ public class SyntheticTaskManagerImpl implements SyntheticTaskManager {
         if (CollectionUtils.isEmpty(materialIds)) {
             saveRecord(task, account, null, center, "MATERIAL_EMPTY", "未匹配到可用材料", false, null);
             updateLastResult(task.getId(), "MATERIAL_EMPTY", "未匹配到可用材料");
+            syntheticCenterCache.remove(account.getId(), task.getSyntheticId());
+            stopTask(task.getId(), "未匹配到可用材料，已停止自动重试");
             return;
         }
         SyntheticSubmitReq req = new SyntheticSubmitReq();
@@ -435,6 +439,13 @@ public class SyntheticTaskManagerImpl implements SyntheticTaskManager {
             String message = defaultMessage(response.getMessage(), "提交合成失败");
             markRecord(record, "SUBMIT_FAIL", message, "submit", response, false);
             updateLastResult(task.getId(), "SUBMIT_FAIL", message);
+            if (Integer.valueOf(MATERIAL_INSUFFICIENT_CODE).equals(response.getCode()) || message.contains("材料不足")) {
+                syntheticCenterCache.remove(account.getId(), task.getSyntheticId());
+                stopTask(task.getId(), "合成材料不足，已停止自动重试：" + message);
+            } else if (hasReachedSubmitFailureLimit(task.getId())) {
+                syntheticCenterCache.remove(account.getId(), task.getSyntheticId());
+                stopTask(task.getId(), "连续提交失败 " + MAX_CONSECUTIVE_SUBMIT_FAILURES + " 次，已停止自动重试；最近原因：" + message);
+            }
             return;
         }
         SyntheticSubmitRes data = response.getData();
@@ -538,6 +549,16 @@ public class SyntheticTaskManagerImpl implements SyntheticTaskManager {
         return syntheticTaskRecordService.getOne(new LambdaQueryWrapper<SyntheticTaskRecordEntity>()
             .eq(SyntheticTaskRecordEntity::getTaskId, taskId)
             .orderByDesc(SyntheticTaskRecordEntity::getId).last("LIMIT 1"));
+    }
+
+    private boolean hasReachedSubmitFailureLimit(Long taskId) {
+        List<SyntheticTaskRecordEntity> recent = syntheticTaskRecordService.list(
+            new LambdaQueryWrapper<SyntheticTaskRecordEntity>()
+                .eq(SyntheticTaskRecordEntity::getTaskId, taskId)
+                .orderByDesc(SyntheticTaskRecordEntity::getId)
+                .last("LIMIT " + MAX_CONSECUTIVE_SUBMIT_FAILURES));
+        return recent != null && recent.size() == MAX_CONSECUTIVE_SUBMIT_FAILURES
+            && recent.stream().allMatch(item -> "SUBMIT_FAIL".equals(item.getResultCode()));
     }
 
     private boolean isPending(SyntheticTaskRecordEntity record) {
