@@ -131,10 +131,21 @@ public class AnnouncementMonitorManagerImpl implements AnnouncementMonitorManage
      */
     @Override
     public void monitorLatestAnnouncement(IboxMonitorTaskConfigEntity config, List<IboxAccountEntity> availableAccounts) {
+        long pollStartAt = System.nanoTime();
+        long pollStartEpochMs = System.currentTimeMillis();
         IboxApiResponse<IboxPageDataRes<AnnouncementRes>> listResponse = iboxClient.get("", String.format(UrlConstant.ANNOUNCEMENT_LIST_URL, -1, 1, 1), null, new TypeReference<>() {
         }, iboxProxyService.getNextConfigProxy());
+        long listCostMs = elapsedMs(pollStartAt);
 
-        if (listResponse == null || listResponse.getData() == null || listResponse.getData().getList() == null || listResponse.getData().getList().isEmpty()) {
+        boolean hasListData = listResponse != null && listResponse.getData() != null
+                && listResponse.getData().getList() != null && !listResponse.getData().getList().isEmpty();
+        if (log.isDebugEnabled()) {
+            log.debug("【公告监控耗时】轮询完成, taskId:{}, listStartEpochMs:{}, listCostMs:{}, responseCode:{}, latestId:{}",
+                    config == null ? null : config.getId(), pollStartEpochMs, listCostMs,
+                    listResponse == null ? null : listResponse.getCode(),
+                    hasListData ? listResponse.getData().getList().getFirst().getId() : null);
+        }
+        if (!hasListData) {
             return;
         }
         AnnouncementRes latest = listResponse.getData().getList().getFirst();
@@ -144,43 +155,59 @@ public class AnnouncementMonitorManagerImpl implements AnnouncementMonitorManage
             announcementStateCache.setLatestAnnouncementId(latest.getId());
             return;
         }
-//        log.info("【公告列表】公告UUID:{}, 标题:{}, 分类:{}", latest.getUuid(), latest.getTitle(), latest.getCategory() == null ? null : latest.getCategory().getName());
+        log.info("【公告列表】公告UUID:{}, 标题:{}, 分类:{}", latest.getUuid(), latest.getTitle(), latest.getCategory() == null ? null : latest.getCategory().getName());
         if (latest.getId().equals(cachedLatestId)) {
             return;
         }
+        log.info("【公告监控耗时】发现新公告, taskId:{}, announcementId:{}, previousId:{}, uuid:{}, listStartEpochMs:{}, listCostMs:{}",
+                config == null ? null : config.getId(), latest.getId(), cachedLatestId, latest.getUuid(), pollStartEpochMs, listCostMs);
         announcementStateCache.setLatestAnnouncementId(latest.getId());
 
         String categoryName = latest.getCategory() == null ? null : latest.getCategory().getName();
 
         // 详情接口仍然先用首个账号视角拉取，一期不对“详情拉取账号”做更复杂拆分。
         IboxAccountEntity detailAccount = availableAccounts.getFirst();
+        long detailStartAt = System.nanoTime();
         IboxApiResponse<AnnouncementRes> detailResponse = iboxClient.get(detailAccount.getBearerToken(), String.format(UrlConstant.ANNOUNCEMENT_DETAIL_URL, latest.getUuid()), null, AnnouncementRes.class);
+        log.info("【公告监控耗时】公告详情返回, uuid:{}, detailCostMs:{}, sincePollStartMs:{}, hasData:{}",
+                latest.getUuid(), elapsedMs(detailStartAt), elapsedMs(pollStartAt), detailResponse != null && detailResponse.getData() != null);
         if (detailResponse == null || detailResponse.getData() == null) {
             log.warn("【公告监控】公告详情为空, uuid:{}", latest.getUuid());
             return;
         }
 
         AnnouncementRes detail = detailResponse.getData();
+        long parseStartAt = System.nanoTime();
         List<String> collectionNames = announcementContentParser.parseCollectionNames(latest.getTitle(), categoryName, detail.getContent());
+        log.info("【公告监控耗时】公告解析完成, uuid:{}, parseCostMs:{}, nameCount:{}",
+                latest.getUuid(), elapsedMs(parseStartAt), collectionNames == null ? 0 : collectionNames.size());
         if (CollectionUtils.isEmpty(collectionNames)) {
             log.warn("【公告监控】公告未解析出可用藏品, 公告UUID:{}", latest.getUuid());
             return;
         }
         BigDecimal priceLimit = config != null ? config.getMaxPrice() : null;
+        long matchStartAt = System.nanoTime();
         List<MatchedMarketCollectionRes> candidates = resolveMatchedCandidates(collectionNames, priceLimit);
+        log.info("【公告监控耗时】候选匹配完成, uuid:{}, matchCostMs:{}, candidateCount:{}",
+                latest.getUuid(), elapsedMs(matchStartAt), candidates.size());
         if (candidates.isEmpty()) {
             log.warn("【公告监控】未匹配到可下单藏品");
             return;
         }
 
+        long assignmentStartAt = System.nanoTime();
         List<AnnouncementPurchaseAssignment> assignments = buildAnnouncementAssignments(config, availableAccounts, candidates);
+        log.info("【公告监控耗时】账号分配完成, uuid:{}, assignmentCostMs:{}, assignmentCount:{}, sincePollStartMs:{}",
+                latest.getUuid(), elapsedMs(assignmentStartAt), assignments.size(), elapsedMs(pollStartAt));
         if (assignments.isEmpty()) {
             log.warn("【公告监控】未生成可执行的账号商品分配, taskId:{}, accounts:{}, candidates:{}", config == null ? null : config.getId(), availableAccounts.size(), candidates.size());
             return;
         }
         List<Future<Boolean>> futures = new ArrayList<>();
+        long purchasePhaseStartAt = System.nanoTime();
         for (AnnouncementPurchaseAssignment assignment : assignments) {
-            futures.add(announcementPurchaseExecutor.submit(() -> tryPurchaseCandidate(assignment.account(), latest, assignment.candidate(), assignment.request())));
+            long queuedAt = System.nanoTime();
+            futures.add(announcementPurchaseExecutor.submit(() -> tryPurchaseCandidate(assignment.account(), latest, assignment.candidate(), assignment.request(), pollStartAt, queuedAt)));
         }
         int successCount = 0;
         for (Future<Boolean> future : futures) {
@@ -194,27 +221,38 @@ public class AnnouncementMonitorManagerImpl implements AnnouncementMonitorManage
         }
 
         if (successCount == 0) {
-            log.warn("【公告监控耗时】一期覆盖分配全部失败, uuid:{}", latest.getUuid());
+            log.warn("【公告监控耗时】一期覆盖分配全部失败, uuid:{}, allAccountTasksMs:{}, totalCostMs:{}",
+                    latest.getUuid(), elapsedMs(purchasePhaseStartAt), elapsedMs(pollStartAt));
             return;
         }
-        log.info("【公告监控耗时】一期覆盖分配执行完成, uuid:{}, successCount:{}", latest.getUuid(), successCount);
+        log.info("【公告监控耗时】一期覆盖分配执行完成, uuid:{}, successCount:{}, allAccountTasksMs:{}, totalCostMs:{}",
+                latest.getUuid(), successCount, elapsedMs(purchasePhaseStartAt), elapsedMs(pollStartAt));
     }
 
     /**
      * 尝试购买单个候选藏品。
      */
-    private boolean tryPurchaseCandidate(IboxAccountEntity account, AnnouncementRes latest, MatchedMarketCollectionRes matched, BatchPurchaseConsignmentOrdersReq req) {
-        log.info("【公告监控耗时】下单开始");
+    private boolean tryPurchaseCandidate(IboxAccountEntity account, AnnouncementRes latest, MatchedMarketCollectionRes matched, BatchPurchaseConsignmentOrdersReq req,
+                                         long pollStartAt, long queuedAt) {
+        long purchaseStartAt = System.nanoTime();
+        log.info("【公告监控耗时】下单开始, uuid:{}, accountId:{}, candidateId:{}, queueWaitMs:{}, sincePollStartMs:{}",
+                latest.getUuid(), account.getId(), matched.getId(), elapsedMs(queuedAt), elapsedMs(pollStartAt));
         IboxApiResponse<Map<String, Object>> purchaseResponse = submitBatchPurchase(account, req);
-        log.info("【公告监控耗时】下单结束.......req={}", req);
+        log.info("【公告监控耗时】下单结束, uuid:{}, accountId:{}, candidateId:{}, purchaseCostMs:{}, sincePollStartMs:{}, req:{}",
+                latest.getUuid(), account.getId(), matched.getId(), elapsedMs(purchaseStartAt), elapsedMs(pollStartAt), req);
         if (isPurchaseSuccess(purchaseResponse)) {
             String orderUuid = extractOrderUuid(purchaseResponse);
-            log.info("【公告监控耗时】uuid:{}, accountId:{}, candidate:{}", latest.getUuid(), account.getId(), matched.getName());
+            long notifyStartAt = System.nanoTime();
             notifyOrderSuccess(account, latest, matched, orderUuid);
+            log.info("【公告监控耗时】下单成功通知完成, uuid:{}, accountId:{}, candidate:{}, notifyCostMs:{}",
+                    latest.getUuid(), account.getId(), matched.getName(), elapsedMs(notifyStartAt));
             return true;
         }
         if (purchaseResponse != null && purchaseResponse.getMessage() != null && purchaseResponse.getMessage().contains("未支付")) {
+            long notifyStartAt = System.nanoTime();
             feishuMessageUtil.sendText(account.getAccountName() + ":有待支付订单", account.getId() + "buy", 3);
+            log.info("【公告监控耗时】待支付通知完成, uuid:{}, accountId:{}, notifyCostMs:{}",
+                    latest.getUuid(), account.getId(), elapsedMs(notifyStartAt));
         }
         log.info("【公告监控】下单失败, accountId:{}, candidate:{}, response:{}", account.getId(), matched.getName(), JSONObject.toJSONString(purchaseResponse));
         return false;
@@ -459,7 +497,11 @@ public class AnnouncementMonitorManagerImpl implements AnnouncementMonitorManage
                 return;
             }
 
+            long detailStartAt = System.nanoTime();
             IboxApiResponse<OrderDetailRes> detailResponse = iboxClient.get(account.getBearerToken(), String.format(UrlConstant.ORDER_DETAIL_URL, orderUuid), null, OrderDetailRes.class);
+            log.info("【公告监控耗时】订单详情返回, uuid:{}, accountId:{}, orderId:{}, detailCostMs:{}, hasData:{}",
+                    latest.getUuid(), account.getId(), orderUuid, elapsedMs(detailStartAt),
+                    detailResponse != null && detailResponse.getData() != null);
             if (detailResponse == null || detailResponse.getCode() == null || detailResponse.getCode() != 0 || detailResponse.getData() == null) {
                 feishuMessageUtil.sendText("iBox批量下单成功，来源：公告监控，公告标题：" + latest.getTitle() + "，藏品名称：" + matched.getName() + "，订单ID：" + orderUuid);
                 return;
