@@ -8,6 +8,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ibox.model.ProxyInfo;
 import com.ibox.model.res.ibox.IboxApiResponse;
 import com.ibox.utils.IboxCryptoUtil;
+import jakarta.annotation.PreDestroy;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.hc.client5.http.auth.AuthScope;
 import org.apache.hc.client5.http.auth.StandardAuthScheme;
@@ -31,6 +32,7 @@ import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestTemplate;
 import org.springframework.web.util.UriComponentsBuilder;
 
+import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.Proxy;
 import java.net.URI;
@@ -56,9 +58,21 @@ public abstract class AbstractIboxClient implements IboxClient {
     private static final int REQUEST_TIMEOUT_MILLIS = 250;
 
     /**
-     * Default direct RestTemplate.
+     * Shared connection pool for direct iBox requests, including announcement details and purchases.
      */
-    public static final RestTemplate restTemplate = new RestTemplate();
+    private static final CloseableHttpClient DIRECT_HTTP_CLIENT = HttpClients.custom()
+            .setConnectionManager(PoolingHttpClientConnectionManagerBuilder.create()
+                    .setMaxConnTotal(32)
+                    .setMaxConnPerRoute(16)
+                    .build())
+            .disableAutomaticRetries()
+            .disableCookieManagement()
+            .build();
+
+    /**
+     * Direct RestTemplate backed by the shared connection pool.
+     */
+    public static final RestTemplate restTemplate = new RestTemplate(new HttpComponentsClientHttpRequestFactory(DIRECT_HTTP_CLIENT));
 
     /**
      * Shared JSON mapper.
@@ -69,6 +83,15 @@ public abstract class AbstractIboxClient implements IboxClient {
      * Cached RestTemplate instances keyed by proxy settings.
      */
     private static final Map<String, RestTemplate> PROXY_TEMPLATE_CACHE = new ConcurrentHashMap<>();
+
+    @PreDestroy
+    public void closeDirectHttpClient() {
+        try {
+            DIRECT_HTTP_CLIENT.close();
+        } catch (IOException e) {
+            log.warn("关闭iBox直连HTTP客户端失败", e);
+        }
+    }
 
     @Override
     public <T> IboxApiResponse<T> get(String token, String url, Map<String, ?> queryParams, Class<T> responseType) {
@@ -197,7 +220,7 @@ public abstract class AbstractIboxClient implements IboxClient {
         headers.set("Origin", "https://www.ibox.art");
         headers.set("Referer", "https://www.ibox.art/");
         headers.set("X-Requested-With", "com.ibox.app");
-        headers.set("device-id", " dev_2f2958"+UUID.randomUUID());
+        headers.set("device-id", " dev_2f2958" + UUID.randomUUID());
         headers.set("X-Request-Id", UUID.randomUUID().toString().replace("-", ""));
         if (token != null && !token.isBlank()) {
             headers.setBearerAuth(token.replaceFirst("^Bearer\\s+", ""));
