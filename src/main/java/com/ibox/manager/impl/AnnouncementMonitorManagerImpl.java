@@ -24,6 +24,7 @@ import com.ibox.service.IboxProxyService;
 import com.ibox.service.MarketCollectionService;
 import com.ibox.utils.AnnouncementContentParser;
 import com.ibox.utils.FeishuMessageUtil;
+import jakarta.annotation.PreDestroy;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
@@ -37,10 +38,10 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -57,6 +58,11 @@ public class AnnouncementMonitorManagerImpl implements AnnouncementMonitorManage
      * 每个账号只发起 1 次下单，因此只需要承载账号级并发即可。
      */
     private final ExecutorService announcementPurchaseExecutor = Executors.newFixedThreadPool(8);
+
+    @PreDestroy
+    public void shutdownAnnouncementPurchaseExecutor() {
+        announcementPurchaseExecutor.shutdownNow();
+    }
 
     /**
      * 候选藏品允许下单的最小地板价。
@@ -123,11 +129,8 @@ public class AnnouncementMonitorManagerImpl implements AnnouncementMonitorManage
 
     /**
      * 轮询最新公告，并在匹配成功时尝试下单。
-     * 一期策略：
-     * 1. 多账号参与；
-     * 2. 每个账号只打 1 次；
-     * 3. 每个账号覆盖 1 个不同商品；
-     * 4. 所有账号并发执行，不做补枪。
+     * 首个可靠候选立即使用一个账号下单，剩余账号在正文解析后覆盖其他候选。
+     * 每个账号对同一公告只提交一次购买请求。
      */
     @Override
     public void monitorLatestAnnouncement(IboxMonitorTaskConfigEntity config, List<IboxAccountEntity> availableAccounts) {
@@ -149,21 +152,43 @@ public class AnnouncementMonitorManagerImpl implements AnnouncementMonitorManage
             return;
         }
         AnnouncementRes latest = listResponse.getData().getList().getFirst();
-
-        Long cachedLatestId = announcementStateCache.getLatestAnnouncementId();
-        if (cachedLatestId == null) {
-            announcementStateCache.setLatestAnnouncementId(latest.getId());
+        if (latest == null || latest.getId() == null) {
             return;
         }
-        log.info("【公告列表】公告UUID:{}, 标题:{}, 分类:{}", latest.getUuid(), latest.getTitle(), latest.getCategory() == null ? null : latest.getCategory().getName());
-        if (latest.getId().equals(cachedLatestId)) {
+
+        Long taskId = config == null ? null : config.getId();
+        Long cachedLatestId = announcementStateCache.getLatestAnnouncementId(taskId);
+        if (cachedLatestId == null) {
+            announcementStateCache.setLatestAnnouncementId(taskId, latest.getId());
+            return;
+        }
+//        log.info("【公告列表】公告UUID:{}, 标题:{}, 分类:{}", latest.getUuid(), latest.getTitle(), latest.getCategory() == null ? null : latest.getCategory().getName());
+        if (latest.getId() <= cachedLatestId) {
             return;
         }
         log.info("【公告监控耗时】发现新公告, taskId:{}, announcementId:{}, previousId:{}, uuid:{}, listStartEpochMs:{}, listCostMs:{}",
                 config == null ? null : config.getId(), latest.getId(), cachedLatestId, latest.getUuid(), pollStartEpochMs, listCostMs);
-        announcementStateCache.setLatestAnnouncementId(latest.getId());
+        announcementStateCache.setLatestAnnouncementId(taskId, latest.getId());
 
         String categoryName = latest.getCategory() == null ? null : latest.getCategory().getName();
+        BigDecimal priceLimit = config != null ? config.getMaxPrice() : null;
+        List<MatchedMarketCollectionRes> candidates = new ArrayList<>();
+        Set<Long> seenCandidateIds = new LinkedHashSet<>();
+        Set<Long> submittedAccountIds = new LinkedHashSet<>();
+        List<Future<Boolean>> futures = new ArrayList<>();
+        long detectionStartAt = System.nanoTime();
+
+        // A title candidate can be sent while the detail request is still pending.
+        for (String name : announcementContentParser.parseEarlyTitleCollectionNames(latest.getTitle(), categoryName)) {
+            addAnnouncementCandidate(name, priceLimit, candidates, seenCandidateIds);
+        }
+        if (!candidates.isEmpty() && !availableAccounts.isEmpty()) {
+            if (submitFirstAvailableAnnouncementPurchase(config, availableAccounts, candidates.getFirst(), latest,
+                    pollStartAt, futures, submittedAccountIds)) {
+                log.info("【公告监控耗时】标题候选提前提交, uuid:{}, candidateId:{}, sincePollStartMs:{}",
+                        latest.getUuid(), candidates.getFirst().getId(), elapsedMs(pollStartAt));
+            }
+        }
 
         // 详情接口仍然先用首个账号视角拉取，一期不对“详情拉取账号”做更复杂拆分。
         IboxAccountEntity detailAccount = availableAccounts.getFirst();
@@ -173,41 +198,51 @@ public class AnnouncementMonitorManagerImpl implements AnnouncementMonitorManage
                 latest.getUuid(), elapsedMs(detailStartAt), elapsedMs(pollStartAt), detailResponse != null && detailResponse.getData() != null);
         if (detailResponse == null || detailResponse.getData() == null) {
             log.warn("【公告监控】公告详情为空, uuid:{}", latest.getUuid());
+            if (futures.isEmpty() && candidates.isEmpty()) {
+                announcementStateCache.restoreLatestAnnouncementId(taskId, latest.getId(), cachedLatestId);
+                return;
+            }
+            submitRemainingAnnouncementPurchases(config, availableAccounts, candidates, latest, pollStartAt, futures, submittedAccountIds);
+            awaitAnnouncementPurchases(latest, futures, detectionStartAt, pollStartAt);
             return;
         }
 
         AnnouncementRes detail = detailResponse.getData();
         long parseStartAt = System.nanoTime();
-        List<String> collectionNames = announcementContentParser.parseCollectionNames(latest.getTitle(), categoryName, detail.getContent());
+        Consumer<String> onName = name -> {
+            if (addAnnouncementCandidate(name, priceLimit, candidates, seenCandidateIds)
+                    && futures.isEmpty() && !availableAccounts.isEmpty()) {
+                if (submitFirstAvailableAnnouncementPurchase(config, availableAccounts, candidates.getFirst(), latest,
+                        pollStartAt, futures, submittedAccountIds)) {
+                    log.info("【公告监控耗时】正文首个候选提前提交, uuid:{}, candidateId:{}, sincePollStartMs:{}",
+                            latest.getUuid(), candidates.getFirst().getId(), elapsedMs(pollStartAt));
+                }
+            }
+        };
+        List<String> collectionNames = announcementContentParser.parseCollectionNamesIncrementally(latest.getTitle(), categoryName, detail.getContent(), onName);
         log.info("【公告监控耗时】公告解析完成, uuid:{}, parseCostMs:{}, nameCount:{}",
                 latest.getUuid(), elapsedMs(parseStartAt), collectionNames == null ? 0 : collectionNames.size());
         if (CollectionUtils.isEmpty(collectionNames)) {
             log.warn("【公告监控】公告未解析出可用藏品, 公告UUID:{}", latest.getUuid());
-            return;
         }
-        BigDecimal priceLimit = config != null ? config.getMaxPrice() : null;
-        long matchStartAt = System.nanoTime();
-        List<MatchedMarketCollectionRes> candidates = resolveMatchedCandidates(collectionNames, priceLimit);
-        log.info("【公告监控耗时】候选匹配完成, uuid:{}, matchCostMs:{}, candidateCount:{}",
-                latest.getUuid(), elapsedMs(matchStartAt), candidates.size());
+        log.info("【公告监控】候选尝试顺序（按公告解析顺序）:{}", candidates.stream().map(item -> item.getName() + "(" + formatPrice(item.getFloorPrice()) + ")").toList());
+        log.info("【公告监控耗时】候选匹配完成, uuid:{}, candidateCount:{}, sincePollStartMs:{}",
+                latest.getUuid(), candidates.size(), elapsedMs(pollStartAt));
         if (candidates.isEmpty()) {
             log.warn("【公告监控】未匹配到可下单藏品");
             return;
         }
 
         long assignmentStartAt = System.nanoTime();
-        List<AnnouncementPurchaseAssignment> assignments = buildAnnouncementAssignments(config, availableAccounts, candidates);
+        submitRemainingAnnouncementPurchases(config, availableAccounts, candidates, latest, pollStartAt, futures, submittedAccountIds);
         log.info("【公告监控耗时】账号分配完成, uuid:{}, assignmentCostMs:{}, assignmentCount:{}, sincePollStartMs:{}",
-                latest.getUuid(), elapsedMs(assignmentStartAt), assignments.size(), elapsedMs(pollStartAt));
-        if (assignments.isEmpty()) {
-            log.warn("【公告监控】未生成可执行的账号商品分配, taskId:{}, accounts:{}, candidates:{}", config == null ? null : config.getId(), availableAccounts.size(), candidates.size());
+                latest.getUuid(), elapsedMs(assignmentStartAt), futures.size(), elapsedMs(pollStartAt));
+        awaitAnnouncementPurchases(latest, futures, detectionStartAt, pollStartAt);
+    }
+
+    private void awaitAnnouncementPurchases(AnnouncementRes latest, List<Future<Boolean>> futures, long detectionStartAt, long pollStartAt) {
+        if (futures.isEmpty()) {
             return;
-        }
-        List<Future<Boolean>> futures = new ArrayList<>();
-        long purchasePhaseStartAt = System.nanoTime();
-        for (AnnouncementPurchaseAssignment assignment : assignments) {
-            long queuedAt = System.nanoTime();
-            futures.add(announcementPurchaseExecutor.submit(() -> tryPurchaseCandidate(assignment.account(), latest, assignment.candidate(), assignment.request(), pollStartAt, queuedAt)));
         }
         int successCount = 0;
         for (Future<Boolean> future : futures) {
@@ -221,12 +256,84 @@ public class AnnouncementMonitorManagerImpl implements AnnouncementMonitorManage
         }
 
         if (successCount == 0) {
-            log.warn("【公告监控耗时】一期覆盖分配全部失败, uuid:{}, allAccountTasksMs:{}, totalCostMs:{}",
-                    latest.getUuid(), elapsedMs(purchasePhaseStartAt), elapsedMs(pollStartAt));
+            log.warn("【公告监控耗时】一期覆盖分配全部失败, uuid:{}, sinceDetectionMs:{}, totalCostMs:{}",
+                    latest.getUuid(), elapsedMs(detectionStartAt), elapsedMs(pollStartAt));
             return;
         }
-        log.info("【公告监控耗时】一期覆盖分配执行完成, uuid:{}, successCount:{}, allAccountTasksMs:{}, totalCostMs:{}",
-                latest.getUuid(), successCount, elapsedMs(purchasePhaseStartAt), elapsedMs(pollStartAt));
+        log.info("【公告监控耗时】一期覆盖分配执行完成, uuid:{}, successCount:{}, sinceDetectionMs:{}, totalCostMs:{}",
+                latest.getUuid(), successCount, elapsedMs(detectionStartAt), elapsedMs(pollStartAt));
+    }
+
+    private boolean addAnnouncementCandidate(String name, BigDecimal priceLimit, List<MatchedMarketCollectionRes> candidates, Set<Long> seenIds) {
+        MarketCollectionEntity entity = marketCollectionCache.getByName(name);
+        if (entity == null || entity.getId() == null || !seenIds.add(entity.getId())) {
+            return false;
+        }
+        BigDecimal floorPrice = entity.getFloorPrice();
+        if (!isPriceAcceptable(floorPrice, priceLimit)) {
+            log.warn("【公告监控】藏品价格不满足条件，跳过: {}, floorPrice:{}, priceLimit:{}", name, floorPrice, priceLimit);
+            return false;
+        }
+        MatchedMarketCollectionRes matched = new MatchedMarketCollectionRes();
+        matched.setId(entity.getId());
+        matched.setName(entity.getName());
+        matched.setFloorPrice(floorPrice);
+        candidates.add(matched);
+        return true;
+    }
+
+    private boolean submitFirstAvailableAnnouncementPurchase(IboxMonitorTaskConfigEntity config, List<IboxAccountEntity> accounts,
+                                                               MatchedMarketCollectionRes candidate, AnnouncementRes latest,
+                                                               long pollStartAt, List<Future<Boolean>> futures, Set<Long> submittedAccountIds) {
+        for (IboxAccountEntity account : accounts) {
+            if (submitAnnouncementPurchase(config, account, candidate, latest, pollStartAt, futures, submittedAccountIds)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void submitRemainingAnnouncementPurchases(IboxMonitorTaskConfigEntity config, List<IboxAccountEntity> accounts,
+                                                        List<MatchedMarketCollectionRes> candidates, AnnouncementRes latest,
+                                                        long pollStartAt, List<Future<Boolean>> futures, Set<Long> submittedAccountIds) {
+        if (candidates.isEmpty()) {
+            return;
+        }
+        for (int index = 0; index < accounts.size(); index++) {
+            IboxAccountEntity account = accounts.get(index);
+            if (!submittedAccountIds.contains(account.getId())) {
+                submitAnnouncementPurchase(config, account, candidates.get(index % candidates.size()), latest,
+                        pollStartAt, futures, submittedAccountIds);
+            }
+        }
+    }
+
+    private boolean submitAnnouncementPurchase(IboxMonitorTaskConfigEntity config, IboxAccountEntity account,
+                                             MatchedMarketCollectionRes candidate, AnnouncementRes latest,
+                                             long pollStartAt, List<Future<Boolean>> futures, Set<Long> submittedAccountIds) {
+        if (submittedAccountIds.contains(account.getId())) {
+            return false;
+        }
+        if (!announcementStateCache.claimAnnouncementPurchase(latest.getId(), account.getId())) {
+            log.info("【公告监控】跳过重复下单, taskId:{}, announcementId:{}, accountId:{}",
+                    config == null ? null : config.getId(), latest.getId(), account.getId());
+            return false;
+        }
+        try {
+            int purchaseCount = candidate.getFloorPrice() != null && candidate.getFloorPrice().compareTo(MIN_FLOOR_PRICE) <= 0 ? 9 : 4;
+            BatchPurchaseConsignmentOrdersReq request = buildBatchPurchaseRequest(candidate.getId(), purchaseCount,
+                    resolveMaxSinglePrice(candidate.getFloorPrice(), config == null ? null : config.getMaxPrice()),
+                    resolvePaymentPlatformCode(account, config));
+            log.info("【公告监控】准备分配账号下单, taskId:{}, accountId:{}, candidate:{}, candidateId:{}, requestMaxCount:{}, requestMaxSinglePrice:{}",
+                    config == null ? null : config.getId(), account.getId(), candidate.getName(), candidate.getId(), request.getMaxCount(), request.getMaxSinglePrice());
+            long queuedAt = System.nanoTime();
+            futures.add(announcementPurchaseExecutor.submit(() -> tryPurchaseCandidate(account, latest, candidate, request, pollStartAt, queuedAt)));
+            submittedAccountIds.add(account.getId());
+            return true;
+        } catch (RuntimeException e) {
+            announcementStateCache.releaseAnnouncementPurchase(latest.getId(), account.getId());
+            throw e;
+        }
     }
 
     /**
@@ -356,32 +463,6 @@ public class AnnouncementMonitorManagerImpl implements AnnouncementMonitorManage
      */
     private long elapsedMs(long startAt) {
         return (System.nanoTime() - startAt) / 1_000_000;
-    }
-
-    /**
-     * 根据解析出的藏品名称解析可下单候选。
-     */
-    private List<MatchedMarketCollectionRes> resolveMatchedCandidates(List<String> collectionNames, BigDecimal priceLimit) {
-        LinkedHashSet<Long> seenIds = new LinkedHashSet<>();
-        List<MatchedMarketCollectionRes> candidates = new ArrayList<>();
-        for (String name : collectionNames) {
-            MarketCollectionEntity entity = marketCollectionCache.getByName(name);
-            if (entity == null || entity.getId() == null || !seenIds.add(entity.getId())) {
-                continue;
-            }
-            BigDecimal floorPrice = entity.getFloorPrice();
-            if (!isPriceAcceptable(floorPrice, priceLimit)) {
-                log.warn("【公告监控】藏品价格不满足条件，跳过: {}, floorPrice:{}, priceLimit:{}", name, floorPrice, priceLimit);
-                continue;
-            }
-            MatchedMarketCollectionRes matched = new MatchedMarketCollectionRes();
-            matched.setId(entity.getId());
-            matched.setName(entity.getName());
-            matched.setFloorPrice(floorPrice);
-            candidates.add(matched);
-        }
-        log.info("【公告监控】候选尝试顺序（按公告解析顺序）:{}", candidates.stream().map(item -> item.getName() + "(" + formatPrice(item.getFloorPrice()) + ")").toList());
-        return candidates;
     }
 
     /**
@@ -608,28 +689,4 @@ public class AnnouncementMonitorManagerImpl implements AnnouncementMonitorManage
         marketCollectionCache.refresh(list);
     }
 
-    /**
-     * 按一期覆盖策略构建“账号 -> 候选商品”的分配结果。
-     */
-    private List<AnnouncementPurchaseAssignment> buildAnnouncementAssignments(IboxMonitorTaskConfigEntity config, List<IboxAccountEntity> accounts, List<MatchedMarketCollectionRes> candidates) {
-        if (CollectionUtils.isEmpty(accounts) || CollectionUtils.isEmpty(candidates)) {
-            return List.of();
-        }
-        int assignmentCount = accounts.size();
-        List<AnnouncementPurchaseAssignment> assignments = new ArrayList<>(assignmentCount);
-        for (int index = 0; index < assignmentCount; index++) {
-            IboxAccountEntity account = accounts.get(index);
-            MatchedMarketCollectionRes candidate = candidates.get(index % candidates.size());
-            int purchaseCount = candidate.getFloorPrice() != null && candidate.getFloorPrice().compareTo(MIN_FLOOR_PRICE) <= 0 ? 9 : 4;
-            Integer paymentPlatformCode = resolvePaymentPlatformCode(account, config);
-            BatchPurchaseConsignmentOrdersReq request = buildBatchPurchaseRequest(candidate.getId(), purchaseCount, resolveMaxSinglePrice(candidate.getFloorPrice(), config == null ? null : config.getMaxPrice()), paymentPlatformCode);
-            assignments.add(new AnnouncementPurchaseAssignment(account, candidate, request));
-            log.info("【公告监控】准备分配账号下单, taskId:{}, accountId:{}, candidate:{}, candidateId:{}, requestMaxCount:{}, requestMaxSinglePrice:{}", config == null ? null : config.getId(), account.getId(), candidate.getName(), candidate.getId(), request.getMaxCount(), request.getMaxSinglePrice());
-        }
-        return assignments;
-    }
-
-    private record AnnouncementPurchaseAssignment(IboxAccountEntity account, MatchedMarketCollectionRes candidate,
-                                                  BatchPurchaseConsignmentOrdersReq request) {
-    }
 }

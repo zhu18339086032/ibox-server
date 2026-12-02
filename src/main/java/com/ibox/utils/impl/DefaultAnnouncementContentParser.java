@@ -3,6 +3,7 @@ package com.ibox.utils.impl;
 import com.ibox.utils.AnnouncementContentParser;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
+import org.springframework.web.util.HtmlUtils;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -12,6 +13,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.function.Consumer;
 
 /**
  * Default announcement content parser.
@@ -35,7 +37,7 @@ public class DefaultAnnouncementContentParser implements AnnouncementContentPars
      */
     private static final List<String> FUTURE_ZONE_BLOCK_MARKERS = List.of("移入后续区", "移入后续活动区", "移入凤羽商店", "凤羽商店");
 
-    private static final List<String> FILTER_TITLE_LIST = List.of("公示", "补充", "活动延长", "关闭求购", "《西游-鲤鱼》全民活动来袭", "获取藏品《国风·一路牛》&《秀山》活动来袭","全民快乐加倍");
+    private static final List<String> FILTER_TITLE_LIST = List.of("公示", "补充", "活动延长", "关闭求购", "别解释了");
 
     /**
      * Matches only the named goods immediately before a move into a new collection area.
@@ -57,7 +59,7 @@ public class DefaultAnnouncementContentParser implements AnnouncementContentPars
         }
         if (category != null && category.contains("寄售公告")) {
             LinkedHashSet<String> names = new LinkedHashSet<>();
-            extractCollectionNamesToSet(title, names, null);
+            extractCollectionNamesToSet(toPlainText(title), names, null);
             extractCollectionNamesToSet(toPlainText(content), names, null);
             List<String> result = new ArrayList<>(names);
             log.info("【公告内容解析】寄售公告解析结果:{}", result);
@@ -69,6 +71,123 @@ public class DefaultAnnouncementContentParser implements AnnouncementContentPars
             return movedNames;
         }
         return parseSynthesisAnnouncement(content);
+    }
+
+    @Override
+    public List<String> parseEarlyTitleCollectionNames(String title, String category) {
+        if (title == null || isFilteredTitle(title)) {
+            return List.of();
+        }
+        if (category != null && category.contains("寄售公告")) {
+            LinkedHashSet<String> names = new LinkedHashSet<>();
+            extractCollectionNamesToSet(toPlainText(title), names, null);
+            return new ArrayList<>(names);
+        }
+        return parseNewCollectionMoveTitle(title);
+    }
+
+    @Override
+    public List<String> parseCollectionNamesIncrementally(String title, String category, String content, Consumer<String> onName) {
+        if (title == null || isFilteredTitle(title)) {
+            return List.of();
+        }
+        if (category != null && category.contains("寄售公告")) {
+            LinkedHashSet<String> names = new LinkedHashSet<>();
+            emitQuotedNames(toPlainText(title), names, onName);
+            emitQuotedNames(toPlainText(content), names, onName);
+            List<String> result = new ArrayList<>(names);
+            log.info("【公告内容解析】寄售公告解析结果:{}", result);
+            return result;
+        }
+        List<String> movedNames = parseNewCollectionMoveTitle(title);
+        if (!movedNames.isEmpty()) {
+            movedNames.forEach(onName);
+            log.info("【公告内容解析】移入全新集合公告解析结果:{}", movedNames);
+            return movedNames;
+        }
+        return parseSynthesisAnnouncementIncrementally(content, onName);
+    }
+
+    private List<String> parseSynthesisAnnouncementIncrementally(String content, Consumer<String> onName) {
+        if (content == null || content.isBlank()) {
+            return List.of();
+        }
+        String plainText = toPlainText(content);
+        // Later holding and "任意" clauses can retract earlier names. Keep the full parser for those announcements.
+        if (plainText.contains("持有藏品") || plainText.contains("任意") || containsFutureZoneBlockMarker(plainText)) {
+            List<String> result = parseSynthesisAnnouncement(content);
+            result.forEach(onName);
+            return result;
+        }
+
+        TailParseResult tail = parseTailInfo(plainText);
+        LinkedHashSet<String> names = new LinkedHashSet<>();
+        String mainText = tail.mainText();
+        int searchFrom = 0;
+        while (searchFrom >= 0 && searchFrom < mainText.length()) {
+            int channelStart = findNextChannelStart(mainText, searchFrom);
+            if (channelStart < 0) {
+                break;
+            }
+            int channelBodyStart = findChannelBodyStart(mainText, channelStart);
+            int nextChannelStart = findNextChannelStart(mainText, channelBodyStart);
+            String channelBlock = nextChannelStart < 0
+                    ? mainText.substring(channelBodyStart)
+                    : mainText.substring(channelBodyStart, nextChannelStart);
+            emitMaterialBlock(extractMaterialBlock(channelBlock), tail.garbageGoods(), names, onName);
+            searchFrom = nextChannelStart < 0 ? mainText.length() : nextChannelStart;
+        }
+        if (names.isEmpty()) {
+            emitMaterialBlock(extractMaterialBlock(mainText), tail.garbageGoods(), names, onName);
+        }
+        List<String> result = new ArrayList<>(names);
+        log.info("【公告内容解析】合成公告解析结果:{}", result);
+        return result;
+    }
+
+    private void emitMaterialBlock(String materialBlock, Set<String> garbageGoods,
+                                   Set<String> names, Consumer<String> onName) {
+        if (materialBlock.isBlank()) {
+            return;
+        }
+        for (String clause : splitMaterialClauses(materialBlock)) {
+            for (String name : parseClauseNames(clause, garbageGoods, Collections.emptySet()).names()) {
+                if (names.add(name)) {
+                    onName.accept(name);
+                }
+            }
+        }
+    }
+
+    private void emitQuotedNames(String text, Set<String> names, Consumer<String> onName) {
+        if (text == null || text.isBlank()) {
+            return;
+        }
+        int searchFrom = 0;
+        while (searchFrom < text.length()) {
+            int start = text.indexOf('《', searchFrom);
+            if (start < 0) {
+                return;
+            }
+            int end = text.indexOf('》', start + 1);
+            if (end < 0) {
+                return;
+            }
+            String name = text.substring(start + 1, end).trim();
+            if (!name.isBlank() && !shouldExclude(name) && names.add(name)) {
+                onName.accept(name);
+            }
+            searchFrom = end + 1;
+        }
+    }
+
+    private boolean isFilteredTitle(String title) {
+        for (String filterTitle : FILTER_TITLE_LIST) {
+            if (title.contains(filterTitle)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -120,6 +239,9 @@ public class DefaultAnnouncementContentParser implements AnnouncementContentPars
      * Converts rich-text content into plain text for lightweight scanning.
      */
     private String toPlainText(String content) {
+        if (content == null || content.isEmpty()) {
+            return "";
+        }
         String normalized = content
                 .replace("<br>", "\n")
                 .replace("<br/>", "\n")
@@ -162,7 +284,7 @@ public class DefaultAnnouncementContentParser implements AnnouncementContentPars
             previousNewline = false;
             builder.append(current);
         }
-        return builder.toString();
+        return HtmlUtils.htmlUnescape(builder.toString());
     }
 
     /**
@@ -223,7 +345,6 @@ public class DefaultAnnouncementContentParser implements AnnouncementContentPars
             }
         }
         if (!blockedNames.isEmpty()) {
-            holdingResult.removeAll(blockedNames);
             materialResult.removeAll(blockedNames);
         }
         LinkedHashSet<String> result = new LinkedHashSet<>();
@@ -270,7 +391,16 @@ public class DefaultAnnouncementContentParser implements AnnouncementContentPars
         for (String clause : splitMaterialClauses(materialBlock)) {
             ClauseParseResult clauseParseResult = parseClauseNames(clause, garbageGoods, blockedNames);
             if (shouldSkipAnyPoolClause(clause, clauseParseResult)) {
-                blockedNames.addAll(clauseParseResult.names());
+                int poolStart = clause.indexOf('【');
+                int poolEnd = poolStart < 0 ? -1 : clause.indexOf('】', poolStart + 1);
+                if (poolEnd > poolStart && clause.substring(poolEnd + 1).contains("任意")) {
+                    // A required material before the bracket is independent of the large optional pool.
+                    result.addAll(parseClauseNames(clause.substring(0, poolStart), garbageGoods, blockedNames).names());
+                    blockedNames.addAll(parseClauseNames(clause.substring(poolStart, poolEnd + 1), garbageGoods,
+                            Collections.emptySet()).names());
+                } else {
+                    blockedNames.addAll(clauseParseResult.names());
+                }
                 log.info("【公告内容解析】过滤任意大材料池子句:{}", clause.replace('\n', ' ').trim());
                 continue;
             }
