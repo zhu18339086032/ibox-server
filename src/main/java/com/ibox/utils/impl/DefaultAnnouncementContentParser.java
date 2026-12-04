@@ -37,7 +37,7 @@ public class DefaultAnnouncementContentParser implements AnnouncementContentPars
      */
     private static final List<String> FUTURE_ZONE_BLOCK_MARKERS = List.of("移入后续区", "移入后续活动区", "移入凤羽商店", "凤羽商店");
 
-    private static final List<String> FILTER_TITLE_LIST = List.of("公示", "补充", "活动延长", "关闭求购", "别解释了");
+    private static final List<String> FILTER_TITLE_LIST = List.of("公示", "补充", "活动延长", "关闭求购", "别解释了", "补合");
 
     /**
      * Matches only the named goods immediately before a move into a new collection area.
