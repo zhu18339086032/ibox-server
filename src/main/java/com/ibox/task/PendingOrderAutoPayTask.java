@@ -85,9 +85,6 @@ public class PendingOrderAutoPayTask {
      */
     @Scheduled(fixedDelay = 5000L, initialDelay = 5000L)
     public void scanPendingOrders() {
-        if (!autoPayEnabled) {
-            return;
-        }
         if (autoPayPassword == null || autoPayPassword.isBlank()) {
             log.warn("【待支付自动付款】未配置支付密码，跳过本轮扫描");
             return;
@@ -140,7 +137,10 @@ public class PendingOrderAutoPayTask {
         String dedupKey = "pending-order-card:" + account.getId() + ":" + safeOrderUuid(firstOrderRes);
         feishuMessageUtil.sendCard(buildPendingOrderCard(account, firstOrderRes, detail, orders.size()), dedupKey, 3);
         log.info("【待支付自动付款】获取首个待支付订单，accountId:{}, accountName:{}, orderUuid:{}, collectionName:{}, pendingCount:{}", account.getId(), safeText(account.getAccountName()), safeOrderUuid(firstOrderRes), resolveOrderName(firstOrderRes, detail), orders.size());
-//        processOrder(account, firstOrderRes);
+        if (!autoPayEnabled) {
+            return;
+        }
+        //        processOrder(account, firstOrderRes);
     }
 
     /**
