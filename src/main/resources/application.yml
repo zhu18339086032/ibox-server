@@ -25,11 +25,14 @@ springdoc:
     operations-sorter: alpha
 
 ibox:
+  category-86-purchase:
+    # 临时新品监听开关；首次完整扫描只建立基线。
+    enabled: false
   specific-collection-purchase:
     # 填写需要监听的合集 ID；0 表示不启用自动监听和下单。
     collection-id: 0
   auto-pay:
-    enabled: true
+    enabled: false
     password: "347364"
   proxy:
     api-url: http://api.xiequ.cn/VAD/GetIp.aspx?act=get&uid=111218&vkey=F5D2A524D56908B52DBA7A33D7E4F938&num=1&time=30&plat=1&re=0&type=0&so=1&ow=1&spl=1&addr=&db=1

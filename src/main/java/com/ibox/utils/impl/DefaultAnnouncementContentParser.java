@@ -25,7 +25,7 @@ public class DefaultAnnouncementContentParser implements AnnouncementContentPars
     /**
      * Keywords that should be excluded from parse results.
      */
-    private static final List<String> EXCLUDED_KEYWORDS = List.of("一壶春（锦鲤版）","碧霄争锋","申公豹寻宝");
+    private static final List<String> EXCLUDED_KEYWORDS = List.of("莲花爆米花","小羊&爆米花金币-绑","小羊&爆米花金币");
 
     /**
      * Noise markers used to cut off the trailing non-target goods section.

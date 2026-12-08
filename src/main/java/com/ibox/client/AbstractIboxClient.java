@@ -221,6 +221,7 @@ public abstract class AbstractIboxClient implements IboxClient {
         headers.set("Referer", "https://www.ibox.art/");
         headers.set("X-Requested-With", "com.ibox.app");
         headers.set("device-id", " dev_2f2958" + UUID.randomUUID());
+        headers.set("msg-id",  UUID.randomUUID().toString().replace("-", "")+"_android");
         headers.set("X-Request-Id", UUID.randomUUID().toString().replace("-", ""));
         if (token != null && !token.isBlank()) {
             headers.setBearerAuth(token.replaceFirst("^Bearer\\s+", ""));
@@ -250,7 +251,7 @@ public abstract class AbstractIboxClient implements IboxClient {
         try {
             RestTemplate executeTemplate = buildRestTemplate(proxyInfo);
             ResponseEntity<String> responseEntity = executeTemplate.exchange(uri, method, entity, String.class);
-//            log.info("成功...............................");
+            log.info("成功...............................");
             return responseEntity.getBody() == null ? "" : responseEntity.getBody();
         } catch (RestClientException e) {
 //            if (e.getMessage().contains("429") && proxyInfo != null) {
