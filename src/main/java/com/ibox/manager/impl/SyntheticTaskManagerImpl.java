@@ -493,12 +493,7 @@ public class SyntheticTaskManagerImpl implements SyntheticTaskManager {
         }
         SyntheticTaskStatusRes data = response.getData();
         String status = data == null ? null : data.getStatus();
-        if ("wait".equals(status)) {
-            markRecord(record, "TASK_WAIT", "服务端任务等待中", "task", response, false);
-            updateLastResult(task.getId(), "TASK_WAIT", "服务端任务等待中");
-            return;
-        }
-        if ("ok".equals(status)) {
+        if ("SUCCESS".equals(status)) {
             markRecord(record, "TASK_OK", "服务端任务已完成，准备确认", "task", response, false);
             confirmPending(task, record, account);
             return;
@@ -532,13 +527,12 @@ public class SyntheticTaskManagerImpl implements SyntheticTaskManager {
         int successCount = (task.getSuccessCount() == null ? 0 : task.getSuccessCount()) + 1;
         SyntheticTaskEntity update = new SyntheticTaskEntity();
         update.setId(task.getId());
-        update.setSuccessCount(successCount);
+        update.setSuccessCount(data.getTotal());
         update.setLastExecuteTime(LocalDateTime.now());
         update.setLastResultCode("SUCCESS");
         update.setLastResultMessage("合成成功");
         syntheticTaskService.updateById(update);
-        String details = data == null ? "" : String.format("，total:%s，syntheticNum:%s，aboutTargetNum:%s", data.getTotal(), data.getSyntheticNum(), data.getAboutTargetNum());
-        markRecord(record, "SUCCESS", "合成成功" + details, "confirm", response, true);
+        markRecord(record, "SUCCESS", "合成成功", "confirm", response, true);
         sendSuccessFeishuMessage(task, account, successCount, record.getServerTaskId());
         if (isTargetReached(task.getMaxSyntheticCount(), successCount)) {
             stopTask(task.getId(), "已达到最大成功次数，自动停止");
