@@ -5,25 +5,17 @@ import lombok.Data;
 
 import java.util.List;
 
-/**
- * 合成成功后的结果项。
- */
 @Data
 @JsonIgnoreProperties(ignoreUnknown = true)
-public class SyntheticConfirmResultRes {
+public class SyntheticConfirmRes {
+    private List<ConfirmData> list;
+    private Long taskId;
+    private Integer total;
 
-    /**
-     * 目标分组 ID。
-     */
-    private Long groupId;
+}
 
-    /**
-     * 目标名称。
-     */
+@Data
+class ConfirmData{
     private String groupName;
-
-    /**
-     * 返回的 tokenId 列表。
-     */
     private List<Long> tokenIds;
 }

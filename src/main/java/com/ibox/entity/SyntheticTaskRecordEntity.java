@@ -53,6 +53,10 @@ public class SyntheticTaskRecordEntity extends BaseEntity {
     @TableField("synthetic_id")
     private Long syntheticId;
 
+    /** submit 返回的服务端任务 ID；与本地 taskId 不同。 */
+    @TableField("server_task_id")
+    private String serverTaskId;
+
     /**
      * 请求体快照。
      */

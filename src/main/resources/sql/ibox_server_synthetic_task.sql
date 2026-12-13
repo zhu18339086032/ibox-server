@@ -63,6 +63,7 @@ CREATE TABLE `ibox_synthetic_task_record` (
                                               `account_id` BIGINT DEFAULT NULL COMMENT '账号ID',
                                               `activity_id` BIGINT DEFAULT NULL COMMENT '活动ID',
                                               `synthetic_id` BIGINT DEFAULT NULL COMMENT '合成通道ID',
+                                              `server_task_id` VARCHAR(128) DEFAULT NULL COMMENT 'submit返回的服务端任务ID',
                                               `request_payload` JSON DEFAULT NULL COMMENT '请求报文快照',
                                               `response_payload` JSON DEFAULT NULL COMMENT '响应报文快照',
                                               `result_code` VARCHAR(64) DEFAULT NULL COMMENT '结果码',
@@ -74,6 +75,7 @@ CREATE TABLE `ibox_synthetic_task_record` (
                                               `deleted` TINYINT NOT NULL DEFAULT 0 COMMENT '逻辑删除标记，0-未删除，1-已删除',
                                               PRIMARY KEY (`id`),
                                               KEY `idx_synthetic_task_record_task_id` (`task_id`),
+                                              KEY `idx_synthetic_task_record_server_task_id` (`server_task_id`),
                                               KEY `idx_synthetic_task_record_account_id` (`account_id`),
                                               KEY `idx_synthetic_task_record_success_flag` (`success_flag`),
                                               KEY `idx_synthetic_task_record_deleted` (`deleted`)
