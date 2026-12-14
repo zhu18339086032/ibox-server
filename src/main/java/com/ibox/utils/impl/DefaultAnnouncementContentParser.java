@@ -379,7 +379,7 @@ public class DefaultAnnouncementContentParser implements AnnouncementContentPars
     }
 
     /**
-     * Collects material-side collection names and skips large "任意" pools.
+     * Collects material-side collection names and skips "任意" pools.
      */
     private void collectMaterialCollectionNames(String materialBlock,
                                                 LinkedHashSet<String> result,
@@ -390,18 +390,18 @@ public class DefaultAnnouncementContentParser implements AnnouncementContentPars
         }
         for (String clause : splitMaterialClauses(materialBlock)) {
             ClauseParseResult clauseParseResult = parseClauseNames(clause, garbageGoods, blockedNames);
-            if (shouldSkipAnyPoolClause(clause, clauseParseResult)) {
+            if (shouldSkipAnyPoolClause(clause)) {
                 int poolStart = clause.indexOf('【');
                 int poolEnd = poolStart < 0 ? -1 : clause.indexOf('】', poolStart + 1);
                 if (poolEnd > poolStart && clause.substring(poolEnd + 1).contains("任意")) {
-                    // A required material before the bracket is independent of the large optional pool.
+                    // A required material before the bracket is independent of the optional pool.
                     result.addAll(parseClauseNames(clause.substring(0, poolStart), garbageGoods, blockedNames).names());
                     blockedNames.addAll(parseClauseNames(clause.substring(poolStart, poolEnd + 1), garbageGoods,
                             Collections.emptySet()).names());
                 } else {
                     blockedNames.addAll(clauseParseResult.names());
                 }
-                log.info("【公告内容解析】过滤任意大材料池子句:{}", clause.replace('\n', ' ').trim());
+                log.info("【公告内容解析】过滤任意材料池子句:{}", clause.replace('\n', ' ').trim());
                 continue;
             }
             result.addAll(clauseParseResult.names());
@@ -435,13 +435,10 @@ public class DefaultAnnouncementContentParser implements AnnouncementContentPars
     }
 
     /**
-     * Skips "任意" material clauses when the candidate collection count is too large.
+     * Skips "任意" material clauses regardless of the candidate collection count.
      */
-    private boolean shouldSkipAnyPoolClause(String clause, ClauseParseResult clauseParseResult) {
-        if (clause == null || clause.isBlank() || !clause.contains("任意")) {
-            return false;
-        }
-        return clauseParseResult.count() > 3;
+    private boolean shouldSkipAnyPoolClause(String clause) {
+        return clause != null && clause.contains("任意");
     }
 
     /**
