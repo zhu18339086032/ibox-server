@@ -52,7 +52,7 @@ public class SpecificCollectionNewAlbumPurchaseTask {
     /**
      * 需要监听的合集 ID。值小于等于 0 时任务保持关闭。
      */
-    private long targetCollectionId = 31;
+    private long targetCollectionId = 38;
 
     /**
      * 调度线程只负责触发，实际市场请求放到独立单线程，避免阻塞项目里的其他定时任务。

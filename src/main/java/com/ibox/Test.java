@@ -25,7 +25,7 @@ public class Test {
 
     public static String main2() {
         IboxClient iboxClient = new DefaultIboxClient();
-        IboxApiResponse<AnnouncementRes> detailResponse = iboxClient.get(TokenConstant.TOKEN_3, String.format(UrlConstant.ANNOUNCEMENT_DETAIL_URL, "0934122d02614e54b1aea71bcfe4897e"), null, AnnouncementRes.class);
+        IboxApiResponse<AnnouncementRes> detailResponse = iboxClient.get(TokenConstant.TOKEN_3, String.format(UrlConstant.ANNOUNCEMENT_DETAIL_URL, "a39df4ae69d34831841d7f61da347b2d"), null, AnnouncementRes.class);
         log.info("【公告详情接口】响应结果:{}", detailResponse.getData().getContent());
         return detailResponse.getData().getContent();
     }

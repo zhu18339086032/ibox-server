@@ -77,7 +77,7 @@ public class MarketCollectionManagerImpl implements MarketCollectionManager {
         Map<Long, MarketCollectionRes> itemMap = new LinkedHashMap<>();
         Set<Long> expandedCollectionIds = new LinkedHashSet<>();
         // https://sail-api.ibox.art/public-service/markets/segments?timeRange=0&pageNo=1&pageSize=-1
-        List<Integer> segmentIdList = Arrays.asList(96, 86, 89, 83, 54, 103);
+        List<Integer> segmentIdList = Arrays.asList(104, 86, 96);
         for (Integer segmentId : segmentIdList) {
             int pageNo = 1;
             int pageSize = 50;
